@@ -13,8 +13,10 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.HashMap; // Добавьте этот импорт
-import java.util.stream.Collectors; // Добавьте этот импорт
+import java.util.HashMap;
+import java.util.stream.Collectors;
+
+import com.example.realestate.model.dto.PaymentResponse; // Новый DTO для выборочной отдачи
 
 @RestController
 @RequestMapping("/api/payments")
@@ -27,97 +29,102 @@ public class PaymentController {
     @Autowired
     private LeaseRepository leaseRepository;
 
-    @GetMapping
-    public ResponseEntity<List<Map<String, Object>>> getAllPayments() { // Измените возвращаемый тип
-        try {
-            List<Payment> payments = paymentService.getAllPayments();
-
-            // Создаем упрощенные объекты чтобы избежать циклических ссылок
-            List<Map<String, Object>> simplifiedPayments = payments.stream()
-                    .map(payment -> {
-                        Map<String, Object> paymentMap = new HashMap<>();
-                        paymentMap.put("id", payment.getId());
-                        paymentMap.put("amount", payment.getAmount());
-                        paymentMap.put("dueDate", payment.getDueDate());
-                        paymentMap.put("paymentDate", payment.getPaymentDate());
-                        paymentMap.put("status", payment.getStatus());
-
-                        // Добавляем только ID lease чтобы избежать циклических ссылок
-                        if (payment.getLease() != null) {
-                            Map<String, Object> leaseMap = new HashMap<>();
-                            leaseMap.put("id", payment.getLease().getId());
-                            paymentMap.put("lease", leaseMap);
-                        }
-
-                        return paymentMap;
-                    })
-                    .collect(Collectors.toList());
-
-            return new ResponseEntity<>(simplifiedPayments, HttpStatus.OK); // Добавьте <>
-        } catch (Exception e) {
-            return new ResponseEntity<>(null, HttpStatus.INTERNAL_SERVER_ERROR);
-        }
-    }
-
-    // Создать платеж с простыми полями
-    @PostMapping("/simple")
-    public ResponseEntity<Payment> createSimplePayment(@RequestBody Map<String, Object> request) {
-        try {
-            Payment payment = new Payment();
-
-            // Получаем ID lease из запроса
-            Map<String, Object> leaseMap = (Map<String, Object>) request.get("lease");
-            Long leaseId = Long.valueOf(leaseMap.get("id").toString());
-
-            // Проверяем существование lease перед созданием
-            if (!leaseRepository.existsById(leaseId)) {
-                return new ResponseEntity<>(null, HttpStatus.BAD_REQUEST);
-            }
-
-            // Создаем lease объект и устанавливаем ID
-            Lease lease = new Lease();
-            lease.setId(leaseId);
-            payment.setLease(lease);
-
-            payment.setAmount(new BigDecimal(request.get("amount").toString()));
-            payment.setDueDate(LocalDate.parse(request.get("dueDate").toString()));
-
-            // Устанавливаем статус
-            String status = request.get("status").toString();
-            payment.setStatus(status);
-
-            Payment savedPayment = paymentService.createPayment(payment);
-            return new ResponseEntity<>(savedPayment, HttpStatus.CREATED);
-        } catch (Exception e) {
-            System.out.println("Payment creation error: " + e.getMessage());
-            e.printStackTrace();
-            return new ResponseEntity<>(null, HttpStatus.BAD_REQUEST);
-        }
-    }
-
-    // Остальные методы остаются без изменений...
-    @PostMapping
-    public ResponseEntity<Payment> createPayment(@RequestBody Payment payment) {
-        try {
-            Payment savedPayment = paymentService.createPayment(payment);
-            return new ResponseEntity<>(savedPayment, HttpStatus.CREATED);
-        } catch (Exception e) {
-            return new ResponseEntity<>(null, HttpStatus.BAD_REQUEST);
-        }
-    }
-
-    @GetMapping("/{id}")
-    public ResponseEntity<Payment> getPaymentById(@PathVariable Long id) {
+    // Полный объект Payment (только для админов или с авторизацией)
+    @GetMapping("/full/{id}")
+    public ResponseEntity<Payment> getFullPaymentById(@PathVariable Long id) {
         Optional<Payment> payment = paymentService.getPaymentById(id);
         return payment.map(value -> new ResponseEntity<>(value, HttpStatus.OK))
                 .orElseGet(() -> new ResponseEntity<>(HttpStatus.NOT_FOUND));
     }
 
+    // Упрощенный объект для клиентов
+    @GetMapping("/{id}")
+    public ResponseEntity<PaymentResponse> getPaymentById(@PathVariable Long id) {
+        Optional<Payment> paymentOpt = paymentService.getPaymentById(id);
+        if (paymentOpt.isPresent()) {
+            Payment payment = paymentOpt.get();
+            PaymentResponse response = new PaymentResponse(
+                    payment.getId(),
+                    payment.getAmount(),
+                    payment.getDueDate(),
+                    payment.getPaymentDate(),
+                    payment.getStatus(),
+                    payment.getLease() != null ? payment.getLease().getId() : null
+            );
+            return new ResponseEntity<>(response, HttpStatus.OK);
+        }
+        return new ResponseEntity<>(HttpStatus.NOT_FOUND);
+    }
+
+    @GetMapping
+    public ResponseEntity<List<PaymentResponse>> getAllPayments() {
+        try {
+            List<Payment> payments = paymentService.getAllPayments();
+            List<PaymentResponse> responses = payments.stream()
+                    .map(payment -> new PaymentResponse(
+                            payment.getId(),
+                            payment.getAmount(),
+                            payment.getDueDate(),
+                            payment.getPaymentDate(),
+                            payment.getStatus(),
+                            payment.getLease() != null ? payment.getLease().getId() : null
+                    ))
+                    .collect(Collectors.toList());
+            return new ResponseEntity<>(responses, HttpStatus.OK);
+        } catch (Exception e) {
+            return new ResponseEntity<>(null, HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    @PostMapping("/simple")
+    public ResponseEntity<PaymentResponse> createSimplePayment(@RequestBody Map<String, Object> request) {
+        try {
+            Payment payment = new Payment();
+
+            Map<String, Object> leaseMap = (Map<String, Object>) request.get("lease");
+            Long leaseId = Long.valueOf(leaseMap.get("id").toString());
+
+            Optional<Lease> leaseOpt = leaseRepository.findById(leaseId);
+            if (leaseOpt.isPresent()) {
+                payment.setLease(leaseOpt.get());
+                payment.setAmount(new BigDecimal(request.get("amount").toString()));
+                payment.setDueDate(LocalDate.parse(request.get("dueDate").toString()));
+                payment.setStatus("PENDING");
+
+                Payment savedPayment = paymentService.createPayment(payment);
+
+                PaymentResponse response = new PaymentResponse(
+                        savedPayment.getId(),
+                        savedPayment.getAmount(),
+                        savedPayment.getDueDate(),
+                        savedPayment.getPaymentDate(),
+                        savedPayment.getStatus(),
+                        savedPayment.getLease().getId()
+                );
+
+                return new ResponseEntity<>(response, HttpStatus.CREATED);
+            } else {
+                return new ResponseEntity<>(HttpStatus.BAD_REQUEST);
+            }
+        } catch (Exception e) {
+            return new ResponseEntity<>(null, HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    // Остальные методы...
     @PutMapping("/{id}")
-    public ResponseEntity<Payment> updatePayment(@PathVariable Long id, @RequestBody Payment paymentDetails) {
+    public ResponseEntity<PaymentResponse> updatePayment(@PathVariable Long id, @RequestBody Payment paymentDetails) {
         Payment updatedPayment = paymentService.updatePayment(id, paymentDetails);
         if (updatedPayment != null) {
-            return new ResponseEntity<>(updatedPayment, HttpStatus.OK);
+            PaymentResponse response = new PaymentResponse(
+                    updatedPayment.getId(),
+                    updatedPayment.getAmount(),
+                    updatedPayment.getDueDate(),
+                    updatedPayment.getPaymentDate(),
+                    updatedPayment.getStatus(),
+                    updatedPayment.getLease() != null ? updatedPayment.getLease().getId() : null
+            );
+            return new ResponseEntity<>(response, HttpStatus.OK);
         } else {
             return new ResponseEntity<>(HttpStatus.NOT_FOUND);
         }
@@ -138,25 +145,46 @@ public class PaymentController {
     }
 
     @GetMapping("/lease/{leaseId}")
-    public ResponseEntity<List<Payment>> getPaymentsByLease(@PathVariable Long leaseId) {
+    public ResponseEntity<List<PaymentResponse>> getPaymentsByLease(@PathVariable Long leaseId) {
         try {
             List<Payment> payments = paymentService.getPaymentsByLeaseId(leaseId);
-            return new ResponseEntity<>(payments, HttpStatus.OK);
+            List<PaymentResponse> responses = payments.stream()
+                    .map(payment -> new PaymentResponse(
+                            payment.getId(),
+                            payment.getAmount(),
+                            payment.getDueDate(),
+                            payment.getPaymentDate(),
+                            payment.getStatus(),
+                            payment.getLease() != null ? payment.getLease().getId() : null
+                    ))
+                    .collect(Collectors.toList());
+            return new ResponseEntity<>(responses, HttpStatus.OK);
         } catch (Exception e) {
             return new ResponseEntity<>(null, HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }
 
     @GetMapping("/overdue")
-    public ResponseEntity<List<Payment>> getOverduePayments() {
+    public ResponseEntity<List<PaymentResponse>> getOverduePayments() {
         try {
             List<Payment> payments = paymentService.getOverduePayments();
-            return new ResponseEntity<>(payments, HttpStatus.OK);
+            List<PaymentResponse> responses = payments.stream()
+                    .map(payment -> new PaymentResponse(
+                            payment.getId(),
+                            payment.getAmount(),
+                            payment.getDueDate(),
+                            payment.getPaymentDate(),
+                            payment.getStatus(),
+                            payment.getLease() != null ? payment.getLease().getId() : null
+                    ))
+                    .collect(Collectors.toList());
+            return new ResponseEntity<>(responses, HttpStatus.OK);
         } catch (Exception e) {
             return new ResponseEntity<>(null, HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }
 
+    // Тестовые методы остаются без изменений
     @GetMapping("/check-lease/{id}")
     public ResponseEntity<String> checkLease(@PathVariable Long id) {
         try {
@@ -171,12 +199,9 @@ public class PaymentController {
     public ResponseEntity<String> testCreatePayment() {
         try {
             Payment payment = new Payment();
-
-            // Создаем lease с ID (убедитесь, что lease с ID=1 существует)
             Lease lease = new Lease();
             lease.setId(1L);
             payment.setLease(lease);
-
             payment.setAmount(new BigDecimal("1000.00"));
             payment.setDueDate(LocalDate.of(2024, 12, 1));
             payment.setStatus("PENDING");
